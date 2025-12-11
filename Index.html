@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Portal de Clientes - Monitoreo Topográfico</title>
+    
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        body { background-color: #1e293b; color: #e2e8f0; font-family: 'Segoe UI', sans-serif; height: 100vh; overflow: hidden; }
+        .sidebar { width: 300px; background: #0f172a; position: fixed; height: 100vh; overflow-y: auto; padding: 15px; border-right: 1px solid #334155; z-index: 1000; }
+        .main-content { margin-left: 300px; height: 100vh; display: flex; flex-direction: column; padding: 15px; gap: 15px; }
+        .top-row { display: flex; gap: 15px; height: 60%; }
+        .map-wrapper { flex: 2; background: #334155; border-radius: 8px; overflow: hidden; position: relative; border: 1px solid #475569; }
+        .analysis-wrapper { flex: 1; background: #1e293b; border-radius: 8px; display: flex; flex-direction: column; border: 1px solid #475569; position: relative; }
+        .bottom-row { flex: 1; background: #0f172a; border-radius: 8px; overflow: hidden; border: 1px solid #334155; display: flex; flex-direction: column; }
+        #mapContainer { height: 100%; width: 100%; }
+        .panel-header { background: #0f172a; padding: 10px; border-bottom: 1px solid #334155; display: flex; justify-content-between; align-items-center; }
+        .chart-area { flex-grow: 1; position: relative; padding: 10px; min-height: 0; }
+        .kpi-row { display: flex; justify-content: space-around; padding: 10px; background: #1e293b; border-bottom: 1px solid #334155; }
+        .kpi-box { text-align: center; font-size: 0.8rem; }
+        .kpi-val { font-size: 1.2rem; font-weight: bold; }
+        .table-scroll { overflow: auto; flex-grow: 1; }
+        tr.selected-row td { background-color: #334155 !important; color: #fff; border-left: 4px solid #3498db; }
+        tr:hover td { cursor: pointer; background-color: #1e293b; }
+        .status-dot { height: 10px; width: 10px; border-radius: 50%; display: inline-block; }
+        /* Logo de empresa (simulado) */
+        .brand-logo { text-align: center; padding-bottom: 20px; border-bottom: 1px solid #334155; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+
+    <div class="sidebar">
+        <div class="brand-logo">
+            <h5 class="text-white m-0"><i class="fas fa-cube text-primary"></i> TU EMPRESA S.A.S</h5>
+            <small class="text-secondary">Portal de Ingeniería</small>
+        </div>
+
+        <div class="mb-4">
+            <label class="text-xs text-secondary text-uppercase mb-1">Proyecto:</label>
+            <div class="text-white fw-bold">Parque Simón Bolívar</div>
+            <small class="text-muted" id="lastUpdateLabel">Actualizado: Cargando...</small>
+        </div>
+
+        <div class="mb-4">
+            <label class="text-xs text-secondary text-uppercase">Historial de Visitas</label>
+            <select id="timeSelector" class="form-select form-select-sm bg-dark text-white border-secondary" disabled onchange="updateDashboard()"></select>
+        </div>
+
+        <div class="alert alert-dark border-secondary p-2 small">
+            <i class="fas fa-info-circle text-info"></i> Seleccione un punto en el mapa o la tabla para ver el detalle y fotografías.
+        </div>
+
+        <hr class="border-secondary">
+        
+        <label class="text-xs text-secondary text-uppercase mb-2">Descargar Informes</label>
+        <button class="btn btn-outline-light btn-sm w-100 mb-2" onclick="generatePDF('general')"><i class="fas fa-file-pdf"></i> Informe General (PDF)</button>
+        <button class="btn btn-primary btn-sm w-100" onclick="generatePDF('individual')"><i class="fas fa-print"></i> Ficha de Punto (PDF)</button>
+    </div>
+
+    <div class="main-content">
+        <div class="top-row">
+            <div class="map-wrapper">
+                <div id="mapContainer"></div>
+            </div>
+
+            <div class="analysis-wrapper" id="analysisPanel">
+                <div class="panel-header">
+                    <div><span class="text-secondary small" style="font-size:0.7rem">PUNTO</span><h4 class="m-0 text-white" id="panelPointId">--</h4></div>
+                    <span class="badge bg-secondary" id="panelStatus">--</span>
+                </div>
+                <div class="kpi-row">
+                    <div class="kpi-box"><div class="text-secondary">Desplaz.</div><div class="kpi-val text-white" id="kpiMov">0 mm</div></div>
+                    <div class="kpi-box"><div class="text-secondary">Velocidad</div><div class="kpi-val text-white" id="kpiRate">0 mm/d</div></div>
+                    <div class="kpi-box"><div class="text-secondary">Dir</div><div class="kpi-val text-white" id="kpiDir">-</div></div>
+                </div>
+                
+                <div class="text-end p-2 border-bottom border-secondary" id="photoContainer" style="display:none;">
+                    <button class="btn btn-sm btn-info w-100" onclick="showPhotoModal()"><i class="fas fa-image"></i> Ver Evidencia Fotográfica</button>
+                </div>
+
+                <div class="chart-area"><canvas id="liveChart"></canvas></div>
+            </div>
+        </div>
+
+        <div class="bottom-row">
+            <div class="p-2 bg-dark border-bottom border-secondary d-flex justify-content-between">
+                <span class="fw-bold text-white small">Matriz de Datos</span>
+                <span class="badge bg-primary" id="totalPointsBadge">Cargando...</span>
+            </div>
+            <div class="table-scroll">
+                <table class="table table-dark table-hover table-sm mb-0 small text-center align-middle">
+                    <thead><tr><th>ID</th><th>Norte</th><th>Este</th><th>Cota</th><th>Mov 2D</th><th>Mov Z</th><th>Estado</th></tr></thead>
+                    <tbody id="tableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="photoModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content bg-dark">
+                <div class="modal-body p-1 text-center">
+                    <img id="modalImg" src="" style="max-width: 100%; border-radius: 4px;" onerror="this.src='https://via.placeholder.com/400x300?text=Foto+No+Disponible'">
+                </div>
+                <div class="modal-footer border-0 p-1">
+                    <button type="button" class="btn btn-secondary btn-sm w-100" data-bs-dismiss="modal">Cerrar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.9.0/proj4.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+        // --- CONFIGURACIÓN DEL SERVIDOR ---
+        // Aquí defines dónde están los datos. Si están en la misma carpeta, déjalo así.
+        const DATA_FILE_URL = 'data.csv'; 
+        const PHOTOS_FOLDER_URL = 'fotos/'; // Carpeta donde guardarás las imágenes: fotos/P-01.jpg
+
+        let unifiedData = {}, pointsHistory = {}, sortedDates = [];
+        let selectedPointId = null;
+        let currentChart = null;
+
+        proj4.defs("EPSG:9377","+proj=tmerc +lat_0=4 +lon_0=-73 +k=0.9992 +x_0=5000000 +y_0=2000000 +ellps=GRS80 +units=m +no_defs");
+        
+        const map = L.map('mapContainer', { zoomControl: false }).setView([4.6, -74.1], 12);
+        L.control.zoom({ position: 'topright' }).addTo(map);
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: 'Esri' }).addTo(map);
+        const markersGroup = L.layerGroup().addTo(map);
+
+        // --- CARGA AUTOMÁTICA AL INICIAR ---
+        window.onload = function() {
+            fetch(DATA_FILE_URL)
+                .then(response => {
+                    if (!response.ok) throw new Error("No se encontró el archivo data.csv");
+                    return response.text();
+                })
+                .then(csvText => processData(csvText))
+                .catch(error => {
+                    alert("Error: No se pudieron cargar los datos del proyecto. " + error.message);
+                    console.error(error);
+                });
+        };
+
+        function processData(csv) {
+            const lines = csv.split('\n');
+            unifiedData = {}; pointsHistory = {};
+            
+            for(let i=1; i<lines.length; i++) {
+                const row = lines[i].trim().split(',');
+                if(row.length < 5) continue;
+                const [id, n, e, z, date] = row;
+                
+                if(!unifiedData[date]) unifiedData[date] = {};
+                unifiedData[date][id] = { n: parseFloat(n), e: parseFloat(e), z: parseFloat(z) };
+                if(!pointsHistory[id]) pointsHistory[id] = [];
+            }
+
+            sortedDates = Object.keys(unifiedData).sort((a,b) => new Date(a) - new Date(b));
+
+            for(const id in pointsHistory) {
+                let prev = null;
+                sortedDates.forEach((date) => {
+                    const curr = unifiedData[date][id];
+                    if(!curr) return;
+                    const base = unifiedData[sortedDates[0]][id]; // Línea base
+                    
+                    const dN = (curr.n - base.n) * 1000;
+                    const dE = (curr.e - base.e) * 1000;
+                    const dZ = (curr.z - base.z) * 1000;
+                    const d2D = Math.sqrt(dN*dN + dE*dE);
+                    
+                    let rate = 0;
+                    if(prev) {
+                        const days = (new Date(date) - new Date(prev.date)) / (1000 * 3600 * 24);
+                        const moveInc = Math.sqrt(Math.pow((curr.n - prev.n)*1000, 2) + Math.pow((curr.e - prev.e)*1000, 2));
+                        if(days > 0) rate = moveInc / days;
+                    }
+
+                    pointsHistory[id].push({ date, n: curr.n, e: curr.e, z: curr.z, dN, dE, dZ, d2D, rate });
+                    prev = { date, n: curr.n, e: curr.e };
+                });
+            }
+
+            const ts = document.getElementById('timeSelector');
+            ts.innerHTML = ''; ts.disabled = false;
+            sortedDates.forEach((d, i) => ts.add(new Option(d, i)));
+            ts.value = sortedDates.length - 1;
+            document.getElementById('lastUpdateLabel').innerText = "Última Carga: " + sortedDates[sortedDates.length-1];
+
+            updateDashboard();
+        }
+
+        function updateDashboard() {
+            const dateIdx = document.getElementById('timeSelector').value;
+            const currentDate = sortedDates[dateIdx];
+            markersGroup.clearLayers();
+            const tbody = document.getElementById('tableBody');
+            tbody.innerHTML = '';
+            let bounds = [];
+            let count = 0;
+
+            const currentData = unifiedData[currentDate];
+
+            for(const [id, val] of Object.entries(currentData)) {
+                const hist = pointsHistory[id].find(x => x.date === currentDate);
+                if(!hist) continue;
+                count++;
+
+                // Transformar WGS84 para mapa (Asumiendo entrada Origen Nacional)
+                // *NOTA: En producción, idealmente se lee la proyección de un config, aquí hardcoded Origen Nacional
+                const wgs = proj4("EPSG:9377", "EPSG:4326", [val.e, val.n]);
+                const latLon = [wgs[1], wgs[0]];
+                bounds.push(latLon);
+
+                let color = "#2ecc71";
+                if(hist.d2D > 15) color = "#ef4444";
+                else if(hist.d2D > 5) color = "#eab308";
+
+                const row = document.createElement('tr');
+                row.id = `row-${id}`;
+                row.onclick = () => selectPoint(id);
+                row.innerHTML = `<td><b>${id}</b></td><td>${val.n.toFixed(3)}</td><td>${val.e.toFixed(3)}</td><td>${val.z.toFixed(2)}</td>
+                                 <td style="color:${color}">${hist.d2D.toFixed(1)}</td><td>${hist.dZ.toFixed(1)}</td>
+                                 <td><span class="badge" style="background:${color}">${hist.d2D > 5 ? '!' : 'OK'}</span></td>`;
+                tbody.appendChild(row);
+
+                const marker = L.circleMarker(latLon, { radius: 8, color: color, fillColor: color, fillOpacity: 0.6 });
+                marker.on('click', () => selectPoint(id));
+                marker.bindTooltip(id);
+                markersGroup.addLayer(marker);
+            }
+
+            if(bounds.length) map.fitBounds(bounds, {padding:[50,50]});
+            document.getElementById('totalPointsBadge').innerText = `${count} Hitos`;
+            if(selectedPointId) refreshPanel(selectedPointId);
+        }
+
+        function selectPoint(id) {
+            selectedPointId = id;
+            document.querySelectorAll('tr').forEach(tr => tr.classList.remove('selected-row'));
+            const row = document.getElementById(`row-${id}`);
+            if(row) { row.classList.add('selected-row'); row.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+            refreshPanel(id);
+        }
+
+        function refreshPanel(id) {
+            const dateIdx = document.getElementById('timeSelector').value;
+            const currentDate = sortedDates[dateIdx];
+            const histAll = pointsHistory[id];
+            const currentHist = histAll.find(x => x.date === currentDate);
+            
+            document.getElementById('panelPointId').innerText = id;
+            
+            let status = "NORMAL"; let color = "bg-success";
+            if(currentHist.d2D > 15) { status = "CRÍTICO"; color = "bg-danger"; }
+            else if(currentHist.d2D > 5) { status = "ALERTA"; color = "bg-warning text-dark"; }
+            
+            const badge = document.getElementById('panelStatus');
+            badge.innerText = status; badge.className = `badge ${color}`;
+            
+            document.getElementById('kpiMov').innerText = currentHist.d2D.toFixed(1) + " mm";
+            document.getElementById('kpiRate').innerText = currentHist.rate.toFixed(2) + " mm/d";
+            let az = Math.atan2(currentHist.dE, currentHist.dN) * (180 / Math.PI);
+            if(az<0) az+=360;
+            document.getElementById('kpiDir').innerText = az.toFixed(0) + "°";
+
+            // Lógica de Foto: Intentar cargar la foto basada en el ID
+            // El usuario debe subir la foto como "P-01.jpg" en la carpeta "fotos"
+            const photoUrl = `${PHOTOS_FOLDER_URL}${id}.jpg`;
+            document.getElementById('photoContainer').style.display = 'block';
+            document.getElementById('modalImg').src = photoUrl;
+            document.getElementById('modalImg').setAttribute('data-point-id', id);
+
+            updateChart(histAll);
+        }
+
+        function showPhotoModal() {
+            const modal = new bootstrap.Modal(document.getElementById('photoModal'));
+            modal.show();
+        }
+
+        function updateChart(historyData) {
+            const ctx = document.getElementById('liveChart').getContext('2d');
+            const labels = historyData.map(h => h.date);
+            const dataMove = historyData.map(h => h.d2D);
+            
+            if(currentChart) currentChart.destroy();
+            Chart.defaults.color = '#94a3b8'; Chart.defaults.borderColor = '#334155';
+
+            currentChart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{ label: 'Desplazamiento Total (mm)', data: dataMove, borderColor: '#38bdf8', backgroundColor: 'rgba(56, 189, 248, 0.1)', fill: true, tension: 0.3 }]
+                },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+            });
+        }
+
+        // --- PDF CLIENTE ---
+        function generatePDF(type) {
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF();
+            
+            if(type === 'individual') {
+                if(!selectedPointId) return alert("Seleccione un punto.");
+                doc.text(`Reporte Individual: ${selectedPointId}`, 14, 20);
+                const chartImg = document.getElementById('liveChart').toDataURL('image/png');
+                doc.addImage(chartImg, 'PNG', 14, 30, 180, 80);
+                doc.save(`Ficha_${selectedPointId}.pdf`);
+            } else {
+                const date = sortedDates[document.getElementById('timeSelector').value];
+                doc.text(`Reporte General: ${date}`, 14, 20);
+                const rows = [];
+                document.querySelectorAll('#tableBody tr').forEach(tr => rows.push(Array.from(tr.querySelectorAll('td')).map(td => td.innerText)));
+                doc.autoTable({ head: [['ID','N','E','Z','D2D','DZ','ESTADO']], body: rows, startY: 30 });
+                doc.save('Reporte_General.pdf');
+            }
+        }
+    </script>
+</body>
+</html>
